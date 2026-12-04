@@ -1,6 +1,8 @@
-
 fastapi
-uvicorn[standard]
+uvicorn
+pymysql
+cryptography
+python-dotenv
+scikit-learn
 pandas
-scikit-learn==1.9.1
 joblib

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Mobility Demand</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css"></head>
+<body>
+
+<section id="gate">
+ <button class="theme ghost" type="button"></button>
+ <div class="gate-in">
+  <h1>Smart Mobility Demand</h1>
+  <p class="lede">Hourly bike demand, predicted from time, weather and season. Choose how you want to use it.</p>
+  <div class="portals">
+   <button class="portal" data-role="investor" type="button">
+    <svg viewBox="0 0 160 56" aria-hidden="true"><polyline points="4,44 26,38 48,40 70,28 92,30 114,14 136,20 156,10"/></svg>
+    <b>Investor</b><span>Seasonal demand, weather effects, maintenance and off-peak planning.</span>
+   </button>
+   <button class="portal" data-role="customer" type="button">
+    <svg viewBox="0 0 160 56" aria-hidden="true"><g><rect x="6" y="40" width="8" height="12"/><rect x="22" y="34" width="8" height="18"/><rect x="38" y="14" width="8" height="38"/><rect x="54" y="30" width="8" height="22"/><rect x="70" y="38" width="8" height="14"/><rect x="86" y="36" width="8" height="16"/><rect x="102" y="22" width="8" height="30"/><rect x="118" y="6" width="8" height="46"/><rect x="134" y="26" width="8" height="26"/></g></svg>
+    <b>Customer</b><span>Predict demand, check peak hours and find the best time to ride.</span>
+   </button>
+  </div>
+ </div>
+</section>
+
+<div id="app" hidden>
+ <aside>
+  <div class="logo">Smart Mobility Demand</div>
+  <div class="who" id="who"></div>
+  <nav id="nav"></nav>
+  <div class="side-foot"><button id="switch" class="ghost" type="button">Switch portal</button><button class="theme ghost" type="button"></button></div>
+ </aside>
+ <main>
+
+  <!-- Customer -->
+  <section class="view" id="v-predict" hidden>
+   <h2 class="vt">Predict demand</h2>
+   <div class="row">
+    <form id="f" class="panel">
+     <div class="fields">
+      <label>Date<input type="date" name="date" id="d" required></label>
+      <label>Hour<select name="hour" id="h"></select></label>
+      <label>Season<select name="season" id="s"></select></label>
+      <label>Day type<select name="workingday" id="w"></select></label>
+      <label>Temperature (°C)<input type="number" name="temp" value="22" min="-10" max="41" step="0.5"></label>
+      <label>Humidity (%)<input type="number" name="humidity" value="60" min="0" max="100"></label>
+      <label>Wind (km/h)<input type="number" name="windspeed" value="12" min="0" max="67"></label>
+      <label>Weather<select name="weather" id="wx"></select></label>
+     </div>
+     <button class="go">Predict demand</button>
+    </form>
+    <div class="panel" id="out"><h3>Forecast</h3><p class="mute">Run a prediction to see expected rentals, peak hours and the least crowded time to ride.</p></div>
+   </div>
+   <div class="row" id="extra" hidden><div class="panel" id="alert"></div><div class="panel" id="cmp"></div></div>
+  </section>
+
+  <section class="view" id="v-best" hidden>
+   <h2 class="vt">Best time to ride</h2>
+   <form id="bf" class="panel inline">
+    <label>From<input type="date" name="start" id="bs" required></label>
+    <label>To<input type="date" name="end" id="be" required></label>
+    <label>Season<select name="season" id="bn"></select></label>
+    <label>Weather<select name="weather" id="bw"></select></label>
+    <label>Temperature (°C)<input type="number" name="temp" value="22" min="-10" max="41" step="0.5"></label>
+    <label>Humidity (%)<input type="number" name="humidity" value="60" min="0" max="100"></label>
+    <label>Wind (km/h)<input type="number" name="windspeed" value="12" min="0" max="67"></label>
+    <button class="go">Find best time</button>
+   </form>
+   <div class="row" id="bres" hidden>
+    <div class="panel"><h3>Expected rentals per day (24 hours)</h3><div id="bchart"></div></div>
+    <div class="panel" id="brec"></div>
+   </div>
+   <div class="panel" id="btab" hidden><h3>Day by day</h3><div class="scroll"><table id="bt"></table></div></div>
+   <p class="mute pad" id="bhint">Pick up to 14 days. Use the same season, weather and temperature as on the prediction page. Weekends count as days off; public holidays are not known to the model.</p>
+  </section>
+
+  <section class="view" id="v-mine" hidden>
+   <h2 class="vt">My dashboard</h2>
+   <div class="kpis" id="ck"></div>
+   <div class="panel"><h3>Recent predictions</h3><div class="scroll"><table id="ct"></table></div></div>
+  </section>
+
+  <!-- Investor -->
+  <section class="view" id="v-overview" hidden>
+   <h2 class="vt">Overview</h2>
+   <div class="kpis" id="ok"></div>
+   <div class="row">
+    <div class="panel"><h3>Share of rentals</h3><div id="oshare"></div><p class="note" id="oshare-n"></p></div>
+    <div class="panel"><h3>Average rentals by hour</h3>
+     <p class="cap">Working day</p><div id="oh1"></div>
+     <p class="cap">Weekend / holiday</p><div id="oh0"></div></div>
+   </div>
+  </section>
+
+  <section class="view" id="v-season" hidden>
+   <h2 class="vt">Seasonal demand</h2>
+   <div class="row">
+    <div class="panel"><h3>Average rentals per hour</h3><div id="sp"></div></div>
+    <div class="panel"><h3>Change from 2011 to 2012</h3><div id="sc"></div></div>
+   </div>
+   <p class="insight" id="si"></p>
+  </section>
+
+  <section class="view" id="v-weather" hidden>
+   <h2 class="vt">Weather impact</h2>
+   <div class="row">
+    <div class="panel"><h3>Average rentals per hour by weather</h3><div id="wb"></div></div>
+    <div class="panel"><h3>Temperature quartiles</h3><div class="scroll"><table id="wt"></table></div></div>
+   </div>
+   <p class="insight" id="wi"></p>
+  </section>
+
+  <section class="view" id="v-plan" hidden>
+   <h2 class="vt">Maintenance and pricing</h2>
+   <div class="panel"><h3>Average rentals per hour by month</h3><div id="pm"></div></div>
+   <div class="row">
+    <div class="panel"><h3>Maintenance</h3><ul class="ticks" id="pmi"></ul></div>
+    <div class="panel"><h3>Off-peak pricing</h3><ul class="ticks" id="pdi"></ul></div>
+   </div>
+  </section>
+
+  <section class="view" id="v-log" hidden>
+   <h2 class="vt">Prediction log</h2>
+   <div class="kpis" id="ik"></div>
+   <div class="row3">
+    <div class="panel"><h3>By season</h3><div id="is"></div></div>
+    <div class="panel"><h3>By weather</h3><div id="iw"></div></div>
+    <div class="panel"><h3>By day type</h3><div id="id"></div></div>
+   </div>
+   <div class="panel"><h3>Predicted demand by hour</h3><div id="ih"></div></div>
+   <div class="panel"><h3>Latest predictions</h3><div class="scroll"><table id="it"></table></div></div>
+  </section>
+
+ </main>
+</div>
+
+<dialog id="edit-dlg" class="panel">
+ <form id="ef">
+  <h3>Edit prediction <span id="eid-lbl" class="mute"></span></h3>
+  <input type="hidden" name="id" id="eid">
+  <div class="fields">
+   <label>Date<input type="date" name="date" id="ed" required></label>
+   <label>Hour<select name="hour" id="eh"></select></label>
+   <label>Season<select name="season" id="es"></select></label>
+   <label>Day type<select name="workingday" id="ew"></select></label>
+   <label>Temperature (°C)<input type="number" name="temp" id="et" min="-10" max="41" step="0.5" required></label>
+   <label>Humidity (%)<input type="number" name="humidity" id="ehm" min="0" max="100" required></label>
+   <label>Wind (km/h)<input type="number" name="windspeed" id="ews" min="0" max="67" required></label>
+   <label>Weather<select name="weather" id="ewx"></select></label>
+  </div>
+  <div class="dlg-actions">
+   <button type="button" id="ecancel" class="ghost">Cancel</button>
+   <button type="submit" class="go">Save changes</button>
+  </div>
+ </form>
+</dialog>
+
+<script src="app.js"></script>
+</body></html>
