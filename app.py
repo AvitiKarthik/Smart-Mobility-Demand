@@ -44,28 +44,41 @@ app.add_middleware(
 
 
 # --- MySQL Database Helpers ---
+
 @contextmanager
 def get_connection(select_db: bool = True):
-    """Open a MySQL connection and automatically commit, rollback, and close."""
+    """Open a MySQL connection with SSL support."""
+
     config = {
         "host": DB_HOST,
-        "port": DB_PORT,
+        "port": int(DB_PORT),
         "user": DB_USER,
         "password": DB_PASSWORD,
         "cursorclass": pymysql.cursors.DictCursor,
     }
+
     if select_db:
         config["database"] = DB_NAME
 
+    # Enable SSL for Aiven, but not local MySQL
+    if DB_HOST not in ("localhost", "127.0.0.1"):
+        config["ssl"] = {
+            "ca": os.path.join(BASE_DIR, "ca.pem")
+        }
+
     conn = pymysql.connect(**config)
+
     try:
         yield conn
         conn.commit()
+
     except Exception:
         conn.rollback()
         raise
+
     finally:
         conn.close()
+
 
 
 def db_fetch_all(sql: str, params: tuple = ()) -> list[dict]:
