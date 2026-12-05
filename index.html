@@ -24,12 +24,46 @@
  </div>
 </section>
 
+<section id="investor-login" class="auth-page" hidden>
+ <button class="theme ghost" type="button"></button>
+ <div class="auth-card panel">
+  <button type="button" class="back-link back-gate">&larr; Back to portals</button>
+  <h2>Investor Login</h2>
+  <p class="auth-sub">Sign in to access BikePulse investor analytics and prediction logs.</p>
+  <p id="login-msg" class="auth-msg" hidden></p>
+  <form id="login-form" class="auth-form">
+   <label>Email<input type="email" name="email" id="login-email" required maxlength="150" autocomplete="email" placeholder="investor@example.com"></label>
+   <label>Password<input type="password" name="password" id="login-password" required autocomplete="current-password" placeholder="Enter your password"></label>
+   <button type="submit" class="go">Login</button>
+  </form>
+  <p class="auth-foot">New investor? <button type="button" class="link-btn" id="to-register">Register</button></p>
+ </div>
+</section>
+
+<section id="investor-register" class="auth-page" hidden>
+ <button class="theme ghost" type="button"></button>
+ <div class="auth-card panel">
+  <button type="button" class="back-link back-gate">&larr; Back to portals</button>
+  <h2>Investor Registration</h2>
+  <p class="auth-sub">Create an investor account to access the BikePulse Investor Portal.</p>
+  <p id="register-msg" class="auth-msg" hidden></p>
+  <form id="register-form" class="auth-form">
+   <label>Full name<input type="text" name="full_name" id="reg-name" required maxlength="100" autocomplete="name" placeholder="Jane Doe"></label>
+   <label>Email<input type="email" name="email" id="reg-email" required maxlength="150" autocomplete="email" placeholder="investor@example.com"></label>
+   <label>Password<input type="password" name="password" id="reg-password" required minlength="6" maxlength="72" autocomplete="new-password" placeholder="At least 6 characters"></label>
+   <label>Confirm password<input type="password" name="confirm_password" id="reg-confirm" required minlength="6" maxlength="72" autocomplete="new-password" placeholder="Re-enter your password"></label>
+   <button type="submit" class="go">Register</button>
+  </form>
+  <p class="auth-foot">Already registered? <button type="button" class="link-btn" id="to-login">Login</button></p>
+ </div>
+</section>
+
 <div id="app" hidden>
  <aside>
   <div class="logo">Smart Mobility Demand</div>
   <div class="who" id="who"></div>
   <nav id="nav"></nav>
-  <div class="side-foot"><button id="switch" class="ghost" type="button">Switch portal</button><button class="theme ghost" type="button"></button></div>
+  <div class="side-foot"><button id="logout-btn" class="ghost" type="button" hidden>Logout</button><button id="switch" class="ghost" type="button">Switch portal</button><button class="theme ghost" type="button"></button></div>
  </aside>
  <main>
 

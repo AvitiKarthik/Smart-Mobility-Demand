@@ -1,16 +1,20 @@
 import os
+import re
+import secrets
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import bcrypt
 import joblib
 import pandas as pd
 import pymysql
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.middleware.sessions import SessionMiddleware
 
 # --- Configuration & Setup ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +25,12 @@ DB_PORT = int(os.getenv("DB_PORT", "3306"))
 DB_USER = os.getenv("DB_USER", "root")
 DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 DB_NAME = os.getenv("DB_NAME", "smart_mobility")
+SESSION_SECRET = os.getenv("SESSION_SECRET") or secrets.token_hex(32)
+COOKIE_SECURE = (
+    os.getenv("RENDER", "").lower() == "true"
+    or os.getenv("COOKIE_SECURE", "").lower() == "true"
+)
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 # Month -> Season mapping (1: Winter, 2: Spring, 3: Summer, 4: Fall)
 SEASON_BY_MONTH = {
@@ -40,6 +50,14 @@ app.add_middleware(
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SESSION_SECRET,
+    session_cookie="bikepulse_session",
+    max_age=60 * 60 * 24 * 7,
+    same_site="lax",
+    https_only=COOKIE_SECURE,
 )
 
 
@@ -96,7 +114,7 @@ def db_fetch_one(sql: str, params: tuple = ()) -> Optional[dict]:
 
 
 def init_db():
-    """Create the database and predictions table if they do not exist."""
+    """Create the database, tables, and 1:N foreign key relationship if they do not exist."""
     with get_connection(select_db=False) as conn:
         with conn.cursor() as cursor:
             cursor.execute(
@@ -106,12 +124,26 @@ def init_db():
 
     with get_connection() as conn:
         with conn.cursor() as cursor:
+            # Parent table (1)
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS investors (
+                    investor_id INT AUTO_INCREMENT PRIMARY KEY,
+                    full_name VARCHAR(100) NOT NULL,
+                    email VARCHAR(150) UNIQUE NOT NULL,
+                    password_hash VARCHAR(255) NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """
+            )
+            # Child table (N) referencing investors(investor_id)
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS predictions (
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     role VARCHAR(32) NOT NULL DEFAULT 'customer',
                     user_id VARCHAR(64) NOT NULL DEFAULT 'guest',
+                    investor_id INT NULL,
                     date VARCHAR(10) NOT NULL,
                     hour INT NOT NULL,
                     season INT NOT NULL,
@@ -125,10 +157,62 @@ def init_db():
                     low_hour INT NOT NULL,
                     created DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     INDEX idx_user_created (user_id, created),
-                    INDEX idx_created (created)
+                    INDEX idx_created (created),
+                    INDEX idx_investor_id (investor_id),
+                    CONSTRAINT fk_predictions_investor
+                        FOREIGN KEY (investor_id) REFERENCES investors(investor_id)
+                        ON DELETE SET NULL
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
                 """
             )
+
+            # Safe migration for existing predictions table (preserves all existing rows)
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'predictions' AND COLUMN_NAME = 'investor_id'
+                """,
+                (DB_NAME,),
+            )
+            if cursor.fetchone()["cnt"] == 0:
+                cursor.execute(
+                    "ALTER TABLE predictions ADD COLUMN investor_id INT NULL AFTER user_id"
+                )
+
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = %s AND TABLE_NAME = 'predictions' AND INDEX_NAME = 'idx_investor_id'
+                """,
+                (DB_NAME,),
+            )
+            if cursor.fetchone()["cnt"] == 0:
+                cursor.execute(
+                    "ALTER TABLE predictions ADD INDEX idx_investor_id (investor_id)"
+                )
+
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM information_schema.KEY_COLUMN_USAGE
+                WHERE TABLE_SCHEMA = %s
+                  AND TABLE_NAME = 'predictions'
+                  AND COLUMN_NAME = 'investor_id'
+                  AND REFERENCED_TABLE_NAME = 'investors'
+                """,
+                (DB_NAME,),
+            )
+            if cursor.fetchone()["cnt"] == 0:
+                cursor.execute(
+                    """
+                    ALTER TABLE predictions
+                    ADD CONSTRAINT fk_predictions_investor
+                    FOREIGN KEY (investor_id) REFERENCES investors(investor_id)
+                    ON DELETE SET NULL
+                    """
+                )
 
 
 init_db()
@@ -159,6 +243,87 @@ class PredictionUpdate(BaseModel):
     windspeed: Optional[float] = None
     weather: Optional[int] = None
     workingday: Optional[int] = None
+
+
+class InvestorRegister(BaseModel):
+    full_name: str
+    email: str
+    password: str
+    confirm_password: str
+
+
+class InvestorLogin(BaseModel):
+    email: str
+    password: str
+
+
+# --- Investor Auth Helpers ---
+def hash_password(password: str) -> str:
+    """Hash a plain-text password using bcrypt."""
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    """Verify a plain-text password against a stored bcrypt hash."""
+    if len(password.encode("utf-8")) > 72:
+        return False
+    return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+
+
+def format_investor(row: dict) -> dict:
+    """Convert an investor row into a safe JSON dict without password_hash."""
+    created_at = row.get("created_at")
+    data = {
+        "investor_id": int(row["investor_id"]),
+        "full_name": row["full_name"],
+        "email": row["email"],
+        "created_at": created_at.isoformat() if isinstance(created_at, datetime) else str(created_at),
+    }
+    if "prediction_count" in row and row["prediction_count"] is not None:
+        data["prediction_count"] = int(row["prediction_count"])
+    return data
+
+
+def get_optional_investor(request: Request) -> Optional[dict]:
+    """Return the logged-in investor from the session, or None for guest customers."""
+    investor_id = request.session.get("investor_id")
+    if not investor_id:
+        return None
+
+    row = db_fetch_one(
+        "SELECT investor_id, full_name, email FROM investors WHERE investor_id = %s",
+        (investor_id,),
+    )
+    if not row:
+        return None
+    return {
+        "investor_id": int(row["investor_id"]),
+        "full_name": row["full_name"],
+        "email": row["email"],
+    }
+
+
+def get_current_investor(request: Request) -> dict:
+    """Require an authenticated investor from the signed session cookie."""
+    investor_id = request.session.get("investor_id")
+    if not investor_id:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    row = db_fetch_one(
+        """
+        SELECT i.investor_id, i.full_name, i.email, i.created_at,
+               COUNT(p.id) AS prediction_count
+        FROM investors i
+        LEFT JOIN predictions p ON p.investor_id = i.investor_id
+        WHERE i.investor_id = %s
+        GROUP BY i.investor_id, i.full_name, i.email, i.created_at
+        """,
+        (investor_id,),
+    )
+    if not row:
+        request.session.clear()
+        raise HTTPException(status_code=401, detail="Session expired or investor not found")
+    return format_investor(row)
 
 
 # --- ML Prediction & Formatting Helpers ---
@@ -236,11 +401,14 @@ def run_prediction(data: PredictionInput) -> dict:
 def format_row(row: dict) -> dict:
     """Convert a MySQL row dict into a clean JSON-serializable dictionary."""
     created = row["created"]
+    date_val = row["date"]
     return {
         "id": int(row["id"]),
         "role": row["role"],
         "user": row["user_id"],
-        "date": row["date"],
+        "investor_id": int(row["investor_id"]) if row.get("investor_id") is not None else None,
+        "investor_name": row.get("investor_name"),
+        "date": date_val.isoformat() if hasattr(date_val, "isoformat") else str(date_val),
         "hour": int(row["hour"]),
         "season": int(row["season"]),
         "temp": float(row["temp"]),
@@ -258,17 +426,25 @@ def format_row(row: dict) -> dict:
 # --- Frontend Static Routes ---
 @app.get("/")
 def serve_index():
-    return FileResponse(os.path.join(BASE_DIR, "index.html"))
+    return FileResponse(os.path.join(BASE_DIR, "index.html"), headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/app.js")
 def serve_js():
-    return FileResponse(os.path.join(BASE_DIR, "app.js"), media_type="application/javascript")
+    return FileResponse(
+        os.path.join(BASE_DIR, "app.js"),
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/style.css")
 def serve_css():
-    return FileResponse(os.path.join(BASE_DIR, "style.css"), media_type="text/css")
+    return FileResponse(
+        os.path.join(BASE_DIR, "style.css"),
+        media_type="text/css",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/health")
@@ -279,9 +455,19 @@ def health():
 
 # --- CRUD Endpoints for Predictions ---
 @app.post("/predict")
-def create_prediction(data: PredictionInput):
-    """CREATE: Run ML prediction and save it to MySQL."""
+def create_prediction(data: PredictionInput, request: Request):
+    """CREATE: Run ML prediction and save role/investor_id from the authenticated session."""
     result = run_prediction(data)
+    investor = get_optional_investor(request)
+    if investor is not None:
+        role = "investor"
+        user_id = investor["email"]
+        investor_id = investor["investor_id"]
+    else:
+        role = "customer"
+        user_id = data.user
+        investor_id = None
+
     created_at = datetime.now(timezone.utc).replace(tzinfo=None)
 
     with get_connection() as conn:
@@ -289,13 +475,13 @@ def create_prediction(data: PredictionInput):
             cursor.execute(
                 """
                 INSERT INTO predictions (
-                    role, user_id, date, hour, season, temp, humidity, windspeed,
+                    role, user_id, investor_id, date, hour, season, temp, humidity, windspeed,
                     weather, workingday, predicted, peak_hour, low_hour, created
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
-                    data.role, data.user, data.date, data.hour, data.season,
+                    role, user_id, investor_id, data.date, data.hour, data.season,
                     data.temp, data.humidity, data.windspeed, data.weather,
                     data.workingday, result["predicted"], result["peak_hour"],
                     result["low_hour"], created_at,
@@ -303,25 +489,41 @@ def create_prediction(data: PredictionInput):
             )
             new_id = cursor.lastrowid
 
-    return {"id": new_id, **result}
+    return {"id": new_id, "role": role, "investor_id": investor_id, **result}
 
 
 @app.get("/predictions")
-def list_predictions(user: Optional[str] = None, limit: int = 50, offset: int = 0):
-    """READ: List saved predictions, optionally filtered by user."""
+def list_predictions(
+    user: Optional[str] = None,
+    investor_id: Optional[int] = None,
+    limit: int = 50,
+    offset: int = 0,
+):
+    """READ: List saved predictions, optionally filtered by user or investor_id."""
     if not 1 <= limit <= 500:
         raise HTTPException(400, "limit must be 1-500")
     if offset < 0:
         raise HTTPException(400, "offset must be >= 0")
 
-    if user is not None:
+    base_sql = (
+        "SELECT p.*, i.full_name AS investor_name "
+        "FROM predictions p "
+        "LEFT JOIN investors i ON p.investor_id = i.investor_id "
+    )
+
+    if investor_id is not None:
         rows = db_fetch_all(
-            "SELECT * FROM predictions WHERE user_id = %s ORDER BY created DESC, id DESC LIMIT %s OFFSET %s",
+            base_sql + "WHERE p.investor_id = %s ORDER BY p.created DESC, p.id DESC LIMIT %s OFFSET %s",
+            (investor_id, limit, offset),
+        )
+    elif user is not None:
+        rows = db_fetch_all(
+            base_sql + "WHERE p.user_id = %s ORDER BY p.created DESC, p.id DESC LIMIT %s OFFSET %s",
             (user, limit, offset),
         )
     else:
         rows = db_fetch_all(
-            "SELECT * FROM predictions ORDER BY created DESC, id DESC LIMIT %s OFFSET %s",
+            base_sql + "ORDER BY p.created DESC, p.id DESC LIMIT %s OFFSET %s",
             (limit, offset),
         )
     return [format_row(row) for row in rows]
@@ -330,7 +532,15 @@ def list_predictions(user: Optional[str] = None, limit: int = 50, offset: int = 
 @app.get("/predictions/{prediction_id}")
 def get_prediction(prediction_id: int):
     """READ: Get a single prediction record by its ID."""
-    row = db_fetch_one("SELECT * FROM predictions WHERE id = %s", (prediction_id,))
+    row = db_fetch_one(
+        """
+        SELECT p.*, i.full_name AS investor_name
+        FROM predictions p
+        LEFT JOIN investors i ON p.investor_id = i.investor_id
+        WHERE p.id = %s
+        """,
+        (prediction_id,),
+    )
     if not row:
         raise HTTPException(404, "Prediction not found")
     return format_row(row)
@@ -368,7 +578,15 @@ def update_prediction(prediction_id: int, patch: PredictionUpdate):
                 ),
             )
 
-    updated_row = db_fetch_one("SELECT * FROM predictions WHERE id = %s", (prediction_id,))
+    updated_row = db_fetch_one(
+        """
+        SELECT p.*, i.full_name AS investor_name
+        FROM predictions p
+        LEFT JOIN investors i ON p.investor_id = i.investor_id
+        WHERE p.id = %s
+        """,
+        (prediction_id,),
+    )
     return {**format_row(updated_row), **result}
 
 
@@ -576,9 +794,17 @@ def customer_dashboard(user: str):
 
 
 @app.get("/dashboard/investor")
-def investor_dashboard():
+def investor_dashboard(investor: dict = Depends(get_current_investor)):
     total, avg = get_totals()
-    rows = db_fetch_all("SELECT * FROM predictions ORDER BY created DESC, id DESC LIMIT 10")
+    rows = db_fetch_all(
+        """
+        SELECT p.*, i.full_name AS investor_name
+        FROM predictions p
+        LEFT JOIN investors i ON p.investor_id = i.investor_id
+        ORDER BY p.created DESC, p.id DESC
+        LIMIT 10
+        """
+    )
     return {
         "total": total,
         "avg": avg,
@@ -588,3 +814,78 @@ def investor_dashboard():
         "hour": group_averages("hour"),
         "recent": [format_row(r) for r in rows],
     }
+
+
+# --- Investor Authentication Endpoints ---
+@app.post("/investor/register", status_code=201)
+def register_investor(data: InvestorRegister):
+    """Register a new investor account with a bcrypt-hashed password."""
+    full_name = data.full_name.strip()
+    email = data.email.strip().lower()
+
+    if not full_name:
+        raise HTTPException(status_code=400, detail="Full name is required")
+    if len(full_name) > 100:
+        raise HTTPException(status_code=400, detail="Full name must be 100 characters or fewer")
+    if not EMAIL_RE.match(email) or len(email) > 150:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    if len(data.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    if len(data.password.encode("utf-8")) > 72:
+        raise HTTPException(status_code=400, detail="Password must be 72 bytes or fewer")
+    if data.password != data.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match")
+
+    existing = db_fetch_one("SELECT investor_id FROM investors WHERE email = %s", (email,))
+    if existing:
+        raise HTTPException(status_code=400, detail="An account with this email already exists")
+
+    password_hash = hash_password(data.password)
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO investors (full_name, email, password_hash) VALUES (%s, %s, %s)",
+                    (full_name, email, password_hash),
+                )
+                new_id = cursor.lastrowid
+    except pymysql.IntegrityError:
+        raise HTTPException(status_code=400, detail="An account with this email already exists")
+
+    row = db_fetch_one(
+        "SELECT investor_id, full_name, email, created_at FROM investors WHERE investor_id = %s",
+        (new_id,),
+    )
+    return {"message": "Registration successful", "investor": format_investor(row)}
+
+
+@app.post("/investor/login")
+def login_investor(data: InvestorLogin, request: Request):
+    """Verify investor credentials and start a secure session."""
+    email = data.email.strip().lower()
+    if not email or not data.password:
+        raise HTTPException(status_code=400, detail="Email and password are required")
+
+    row = db_fetch_one(
+        "SELECT investor_id, full_name, email, password_hash, created_at FROM investors WHERE email = %s",
+        (email,),
+    )
+    if not row or not verify_password(data.password, row["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    request.session.clear()
+    request.session["investor_id"] = int(row["investor_id"])
+    return {"message": "Login successful", "investor": format_investor(row)}
+
+
+@app.post("/investor/logout")
+def logout_investor(request: Request):
+    """Clear the current investor session."""
+    request.session.clear()
+    return {"message": "Logged out successfully"}
+
+
+@app.get("/investor/profile")
+def investor_profile(investor: dict = Depends(get_current_investor)):
+    """Return the currently authenticated investor's profile."""
+    return investor

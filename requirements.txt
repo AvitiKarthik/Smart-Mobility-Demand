@@ -1,8 +1,12 @@
+
 fastapi
 uvicorn
-pymysql
-cryptography
+bcrypt
+itsdangerous
+PyMySQL
 python-dotenv
-scikit-learn
 pandas
+numpy
+scikit-learn
 joblib
+python-dateutil

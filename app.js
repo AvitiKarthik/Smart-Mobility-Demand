@@ -20,11 +20,13 @@ const fmtWeekday = (d) => new Date(d + "T00:00").toLocaleDateString("en", { week
 const fmtDate = (d) => new Date(d + "T00:00").toLocaleDateString("en", { month: "short", day: "numeric" });
 const dateOffset = (days = 0) => { const d = new Date(); d.setDate(d.getDate() + days); return d.toLocaleDateString("en-CA"); };
 
-async function api(path, options) {
-  const res = await fetch(API + path, options);
+async function api(path, options = {}) {
+  const res = await fetch(API + path, { credentials: "same-origin", ...options });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || res.status);
+    const errBody = await res.json().catch(() => ({}));
+    const err = new Error(errBody.detail || res.status);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
@@ -106,19 +108,81 @@ const mapGroups = (rows, map) => rows.filter((r) => map[r._id]).map((r) => [map[
 // --- Navigation & Theme ---
 const NAV = {
   customer: [["predict", "Predict demand"], ["best", "Best time to ride"], ["mine", "My dashboard"]],
-  investor: [["overview", "Overview"], ["season", "Seasonal demand"], ["weather", "Weather impact"], ["plan", "Maintenance and pricing"], ["log", "Prediction log"]],
+  investor: [["overview", "Overview"], ["predict", "Predict demand"], ["season", "Seasonal demand"], ["weather", "Weather impact"], ["plan", "Maintenance and pricing"], ["log", "Prediction log"]],
 };
 const LOADERS = { mine: loadMine, overview: loadOverview, season: loadSeason, weather: loadWeather, plan: loadPlan, log: loadLog };
 
 let cachedInsights = null;
 const getInsights = () => cachedInsights || (cachedInsights = api("/insights").catch((err) => { cachedInsights = null; throw err; }));
+let currentInvestor = null;
+let activeRole = "customer";
+
+function hideAllScreens() {
+  $("#gate").hidden = true;
+  $("#investor-login").hidden = true;
+  $("#investor-register").hidden = true;
+  $("#app").hidden = true;
+}
+
+function showAuthMsg(el, text = "", kind = "err") {
+  if (!text) {
+    el.hidden = true;
+    el.textContent = "";
+    el.className = "auth-msg";
+    return;
+  }
+  el.textContent = text;
+  el.className = `auth-msg ${kind}`;
+  el.hidden = false;
+}
+
+function showGate() {
+  hideAllScreens();
+  $("#gate").hidden = false;
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+}
+
+function showInvestorLogin(msg = "", kind = "ok") {
+  hideAllScreens();
+  $("#login-password").value = "";
+  showAuthMsg($("#login-msg"), msg, kind);
+  $("#investor-login").hidden = false;
+  if (location.hash !== "#investor-login") location.hash = "investor-login";
+}
+
+function showInvestorRegister() {
+  hideAllScreens();
+  showAuthMsg($("#register-msg"), "");
+  $("#investor-register").hidden = false;
+  if (location.hash !== "#investor-register") location.hash = "investor-register";
+}
+
+async function enterInvestorPortal() {
+  if (!currentInvestor) {
+    try {
+      currentInvestor = await api("/investor/profile");
+    } catch {
+      currentInvestor = null;
+      showInvestorLogin();
+      return;
+    }
+  }
+  openPortal("investor");
+}
 
 function openPortal(role) {
-  $("#gate").hidden = true;
+  if (role === "investor" && !currentInvestor) {
+    enterInvestorPortal();
+    return;
+  }
+  activeRole = role;
+  hideAllScreens();
   $("#app").hidden = false;
-  $("#who").textContent = role === "investor" ? "Investor portal" : "Customer portal";
+  $("#logout-btn").hidden = role !== "investor";
+  $("#who").textContent = role === "investor" ? `Investor portal · ${currentInvestor.full_name}` : "Customer portal";
   $("#nav").innerHTML = NAV[role].map(([view, label]) => `<button data-v="${view}">${label}</button>`).join("");
   $$("#nav button").forEach((btn) => btn.onclick = () => showView(btn.dataset.v));
+  if (role === "investor" && location.hash !== "#investor") location.hash = "investor";
   showView(NAV[role][0][0]);
 }
 
@@ -129,8 +193,69 @@ function showView(viewId) {
   if (LOADERS[viewId]) LOADERS[viewId]();
 }
 
-$$(".portal").forEach((btn) => btn.onclick = () => openPortal(btn.dataset.role));
-$("#switch").onclick = () => { $("#app").hidden = true; $("#gate").hidden = false; };
+$$(".portal").forEach((btn) => btn.onclick = () => {
+  if (btn.dataset.role === "investor") enterInvestorPortal();
+  else openPortal(btn.dataset.role);
+});
+$("#switch").onclick = showGate;
+$$(".back-gate").forEach((btn) => btn.onclick = showGate);
+$("#to-register").onclick = showInvestorRegister;
+$("#to-login").onclick = () => showInvestorLogin();
+
+$("#login-form").onsubmit = async (e) => {
+  e.preventDefault();
+  showAuthMsg($("#login-msg"), "");
+  const form = Object.fromEntries(new FormData(e.target));
+  try {
+    const res = await api("/investor/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: form.email, password: form.password }),
+    });
+    currentInvestor = res.investor;
+    $("#login-form").reset();
+    openPortal("investor");
+  } catch (err) {
+    showAuthMsg($("#login-msg"), err.message || "Invalid email or password", "err");
+  }
+};
+
+$("#register-form").onsubmit = async (e) => {
+  e.preventDefault();
+  showAuthMsg($("#register-msg"), "");
+  const form = Object.fromEntries(new FormData(e.target));
+  if (form.password !== form.confirm_password) {
+    showAuthMsg($("#register-msg"), "Passwords do not match", "err");
+    return;
+  }
+  try {
+    const res = await api("/investor/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: form.full_name,
+        email: form.email,
+        password: form.password,
+        confirm_password: form.confirm_password,
+      }),
+    });
+    $("#register-form").reset();
+    $("#login-email").value = res.investor.email;
+    showInvestorLogin("Registration successful. Please log in.", "ok");
+  } catch (err) {
+    showAuthMsg($("#register-msg"), err.message || "Registration failed", "err");
+  }
+};
+
+$("#logout-btn").onclick = async () => {
+  try {
+    await api("/investor/logout", { method: "POST" });
+  } catch {
+    // Clear client state even if session was already expired
+  }
+  currentInvestor = null;
+  showInvestorLogin("You have been logged out.", "ok");
+};
 
 function setTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -163,7 +288,8 @@ $("#d").onchange();
 $("#f").onsubmit = async (e) => {
   e.preventDefault();
   const form = Object.fromEntries(new FormData(e.target));
-  const body = { role: "customer", user: uid, date: form.date, hour: +form.hour, season: +form.season, temp: +form.temp, humidity: +form.humidity, windspeed: +form.windspeed, weather: +form.weather, workingday: +form.workingday };
+  const userLabel = activeRole === "investor" && currentInvestor ? currentInvestor.email : uid;
+  const body = { role: activeRole, user: userLabel, date: form.date, hour: +form.hour, season: +form.season, temp: +form.temp, humidity: +form.humidity, windspeed: +form.windspeed, weather: +form.weather, workingday: +form.workingday };
   try {
     const res = await api("/predict", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     $("#out").innerHTML = `<h3>Forecast</h3><div class="big">${fmtNum(res.predicted)}<small>rentals at ${fmtHour(body.hour)}</small></div><div id="strip"></div>
@@ -322,5 +448,35 @@ async function loadLog() {
     renderBars($("#id"), mapGroups(res.day, DAY_TYPES));
     renderStrip($("#ih"), hours);
     renderTable($("#it"), res.recent, loadLog);
-  } catch { showError($("#ik")); }
+  } catch (err) {
+    if (err.status === 401) {
+      currentInvestor = null;
+      showInvestorLogin("Session expired. Please log in again.", "err");
+      return;
+    }
+    showError($("#ik"));
+  }
 }
+
+async function syncFromHash() {
+  if (location.hash === "#investor") {
+    await enterInvestorPortal();
+  } else if (location.hash === "#investor-login" || location.hash === "#investor-register") {
+    try {
+      currentInvestor = currentInvestor || await api("/investor/profile");
+      openPortal("investor");
+    } catch {
+      currentInvestor = null;
+      if (location.hash === "#investor-register") {
+        if ($("#investor-register").hidden) showInvestorRegister();
+      } else if ($("#investor-login").hidden) {
+        showInvestorLogin();
+      }
+    }
+  } else if (!location.hash && $("#gate").hidden) {
+    showGate();
+  }
+}
+
+window.addEventListener("hashchange", syncFromHash);
+syncFromHash();
