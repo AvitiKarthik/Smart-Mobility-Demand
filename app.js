@@ -1,4 +1,4 @@
-const API = location.port === "8000" ? "" : "http://localhost:8000";
+const API = "";
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 const uid = localStorage.uid || (localStorage.uid = "u" + Math.random().toString(36).slice(2, 8));
