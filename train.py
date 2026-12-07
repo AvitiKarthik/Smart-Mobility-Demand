@@ -7,6 +7,8 @@ df = pd.read_csv("hour.csv"); cut = int(len(df) * 0.8)
 tr, te = df.iloc[:cut], df.iloc[cut:]
 base = tr.groupby("hr").cnt.mean()
 print("Baseline MAE (mean per hour):", round(mean_absolute_error(te.cnt, te.hr.map(base)), 1))
-rf = RandomForestRegressor(n_estimators=150, min_samples_leaf=3, n_jobs=-1, random_state=42).fit(tr[F], tr.cnt)
+rf = RandomForestRegressor(n_estimators=300,max_depth = 20, min_samples_leaf=2, n_jobs=-1, random_state=42).fit(tr[F], tr.cnt)
 print("Random Forest MAE:", round(mean_absolute_error(te.cnt, rf.predict(te[F])), 1))
-rf.fit(df[F], df.cnt); joblib.dump(rf, "model.pkl", compress=3); print("Saved model.pkl")
+rf.fit(df[F], df.cnt); 
+joblib.dump(rf, "model.pkl", compress=3); 
+print("Saved model.pkl")
